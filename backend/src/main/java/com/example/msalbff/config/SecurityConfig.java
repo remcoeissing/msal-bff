@@ -58,6 +58,8 @@ public class SecurityConfig {
                 .requestMatchers("/auth/**").permitAll()
                 // Allow health endpoint without authentication
                 .requestMatchers("/health").permitAll()
+                // Allow framework error dispatches so real controller failures are visible
+                .requestMatchers("/error").permitAll()
                 // Require authentication for all other endpoints
                 .anyRequest().authenticated()
             )

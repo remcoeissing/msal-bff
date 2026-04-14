@@ -46,7 +46,7 @@ export const msalConfig = {
 };
 
 export const loginRequest = {
-  scopes: ["openid", "profile", "User.Read"],
+  scopes: ["openid", "profile", "api://YOUR_CLIENT_ID_FROM_ENV/Backend.Read"],
 };
 
 export const apiConfig = {
@@ -54,5 +54,6 @@ export const apiConfig = {
   endpoints: {
     hello: "/hello",
     login: "/auth/login",
+    rides: "/rides"
   },
 };

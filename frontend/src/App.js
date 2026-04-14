@@ -2,8 +2,11 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useMsal } from '@azure/msal-react';
 import { loginRequest } from './config/msalConfig';
 import { authService } from './services/authService';
+import appInsights from './telemetry';
 
 function App() {
+  // Track authentication start time
+  const [authStartTime, setAuthStartTime] = useState(null);
   // Function to read a cookie by name
   function getCookie(name) {
     const value = `; ${document.cookie}`;
@@ -23,27 +26,65 @@ function App() {
   };
   const { instance, accounts, inProgress } = useMsal();
   const [apiMessage, setApiMessage] = useState('');
+  const [ridesMessage, setRidesMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [cookieSet, setCookieSet] = useState(false);
+  const [cookieAttempted, setCookieAttempted] = useState(false);
 
   const isAuthenticated = accounts.length > 0;
+
+  // Handler for fetching an additional access token for a different scope
+  const handleFetchExtraToken = async () => {
+    if (!accounts[0]) {
+      setError('No authenticated account found');
+      return;
+    }
+    setIsLoading(true);
+    setError('');
+    setApiMessage('');
+    const extraScope = ["https://graph.microsoft.com/Mail.Read"];
+    const start = performance.now();
+    try {
+      const response = await instance.acquireTokenSilent({
+        scopes: extraScope,
+        account: accounts[0],
+      });
+      const durationMs = performance.now() - start;
+      // Track metric in Application Insights and log to console
+      appInsights.trackMetric({ name: 'ExtraTokenFetchDurationMs', average: durationMs });
+      console.log(`ExtraTokenFetchDurationMs: ${durationMs.toFixed(2)} ms`);
+      setApiMessage('Extra access token acquired for scope: ' + extraScope + '\n' + response.accessToken);
+    } catch (error) {
+      setError('Failed to fetch extra access token: ' + error.message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   // Automatically set token cookie when user becomes authenticated
   useEffect(() => {
     const handleAuthenticationComplete = async () => {
       // Only proceed if user is authenticated and we haven't set the cookie yet
-      if (isAuthenticated && !cookieSet && !isLoading && inProgress === 'none') {
+      if (isAuthenticated && !cookieSet && !cookieAttempted && !isLoading && inProgress === 'none') {
+        if (authStartTime) {
+          const durationMs = performance.now() - authStartTime;
+          appInsights.trackMetric({ name: 'FrontendAuthDurationMs', average: durationMs });
+          setAuthStartTime(null); // Reset after logging
+        }
         console.log('Authentication detected, setting token cookie automatically...');
         await setTokenCookie();
       }
     };
 
     handleAuthenticationComplete();
-  }, [isAuthenticated, cookieSet, isLoading, inProgress]);
+    // eslint-disable-next-line
+  }, [isAuthenticated, cookieSet, cookieAttempted, isLoading, inProgress]);
 
   // Handle login
   const handleLogin = () => {
+    setAuthStartTime(performance.now());
+    setCookieAttempted(false);
     instance.loginPopup(loginRequest).catch((error) => {
       console.error('Login failed:', error);
       setError('Login failed: ' + error.message);
@@ -57,6 +98,7 @@ function App() {
       // First clear the backend cookie
       await authService.logout();
       setCookieSet(false);
+      setCookieAttempted(false);
       setApiMessage('');
       
       // Then logout from MSAL
@@ -76,6 +118,7 @@ function App() {
     try {
       setIsLoading(true);
       setError('');
+      setCookieAttempted(true);
 
       if (!accounts[0]) {
         throw new Error('No authenticated account found');
@@ -129,12 +172,33 @@ function App() {
     }
   };
 
+  // Call rides endpoint
+  const callRidesEndpoint = async () => {
+    try {
+      setIsLoading(true);
+      setError('');
+
+      const response = await authService.getRides();
+      setRidesMessage(JSON.stringify(response, null, 2));
+    } catch (error) {
+      console.error('Rides API call failed:', error);
+      setError('Rides API call failed: ' + error.message);
+      if (error.response?.status === 401) {
+        setCookieSet(false);
+        setError('Authentication required. Please set token cookie first.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   // Clear messages when authentication state changes to unauthenticated
   useEffect(() => {
     if (!isAuthenticated) {
       setApiMessage('');
       setError('');
       setCookieSet(false);
+      setCookieAttempted(false);
     }
   }, [isAuthenticated]);
 
@@ -215,6 +279,14 @@ function App() {
               >
                 Call Hello Endpoint
               </button>
+              <button
+                className="button"
+                style={{ marginLeft: '10px' }}
+                onClick={callRidesEndpoint}
+                disabled={isLoading || !cookieSet}
+              >
+                Get Rides
+              </button>
               {/* Button to read AUTH_TOKEN cookie */}
               <button
                 className="button"
@@ -224,6 +296,15 @@ function App() {
               >
                 Read AUTH_TOKEN Cookie
               </button>
+              {/* Button to fetch additional access token for a different scope */}
+              <button
+                  className="button"
+                  style={{ marginLeft: '10px', backgroundColor: '#0078d4', color: 'white' }}
+                  onClick={handleFetchExtraToken}
+                  disabled={isLoading}
+                >
+                  Fetch Extra Access Token
+                </button>
               {!cookieSet && !isLoading && (
                 <p style={{ color: 'orange', fontSize: '14px' }}>
                   Waiting for secure authentication setup...
@@ -231,11 +312,19 @@ function App() {
               )}
             </div>
 
+
             {/* API response */}
             {apiMessage && (
               <div className="api-response">
                 <h4>API Response:</h4>
                 {apiMessage}
+              </div>
+            )}
+
+            {ridesMessage && (
+              <div className="api-response">
+                <h4>Rides API Response:</h4>
+                {ridesMessage}
               </div>
             )}
 

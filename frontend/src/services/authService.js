@@ -36,6 +36,17 @@ export const authService = {
     }
   },
 
+  // Call rides endpoint using cookie authentication
+  getRides: async () => {
+    try {
+      const response = await api.get(apiConfig.endpoints.rides);
+      return response.data;
+    } catch (error) {
+      console.error('Error calling rides endpoint:', error);
+      throw error;
+    }
+  },
+
   // Logout by clearing cookie
   logout: async () => {
     try {

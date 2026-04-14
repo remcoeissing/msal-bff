@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -51,27 +52,29 @@ public class CookieAuthenticationFilter extends OncePerRequestFilter {
         
         if (token != null && tokenValidationService.validateToken(token)) {
             try {
-                // For development - create a simple authentication object
-                // In production, you'd parse the JWT properly
-                String username = "remco@azureholic.com"; // From the JWT we saw in logs
-                UsernamePasswordAuthenticationToken authentication = 
+                // Extract username from JWT token (unique_name or email)
+                System.out.println("Token: " + token);
+                Jwt jwt = tokenValidationService.parseTokenLenient(token);
+                System.out.println("✅ Token validated successfully for user: " + token);
+                String username = tokenValidationService.getUserName(jwt);
+                System.out.println("Extracted username from token: " + username);
+                if (username == null || username.isEmpty()) {
+                    username = tokenValidationService.getUserEmail(jwt);
+                }
+                if (username == null || username.isEmpty()) {
+                    throw new RuntimeException("No username claim found in token");
+                }
+                UsernamePasswordAuthenticationToken authentication =
                     new UsernamePasswordAuthenticationToken(
-                        username, 
-                        null, 
+                        username,
+                        null,
                         new ArrayList<>() // No authorities for now
                     );
-                
-                // Add token as details for potential use in controllers
                 authentication.setDetails(token);
-                
-                // Set authentication in security context
                 SecurityContextHolder.getContext().setAuthentication(authentication);
-                
                 System.out.println("✅ Authentication set for user: " + username);
-                
             } catch (Exception e) {
                 System.err.println("❌ Error setting authentication: " + e.getMessage());
-                // Clear any existing authentication on error
                 SecurityContextHolder.clearContext();
             }
         } else {

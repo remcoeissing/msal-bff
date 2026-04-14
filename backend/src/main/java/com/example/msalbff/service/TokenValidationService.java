@@ -32,6 +32,9 @@ public class TokenValidationService {
     @Value("${azure.activedirectory.jwk-set-uri}")
     private String jwkSetUri;
 
+    @Value("${rides.api.scope:}")
+    private String ridesApiScope;
+
     @PostConstruct
     public void init() {
         // Initialize JWT decoder with Azure AD JWK Set URI after Spring has injected the values
@@ -127,10 +130,11 @@ public class TokenValidationService {
 
         // Validate issuer (Azure AD)
         String issuer = jwt.getIssuer() != null ? jwt.getIssuer().toString() : "null";
-        String expectedIssuer = "https://login.microsoftonline.com/" + tenantId + "/v2.0";
-        System.out.println("Token issuer: " + issuer + ", Expected: " + expectedIssuer);
-        
-        if (!expectedIssuer.equals(issuer)) {
+        String expectedIssuerV2 = "https://login.microsoftonline.com/" + tenantId + "/v2.0";
+        String expectedIssuerV1 = "https://sts.windows.net/" + tenantId + "/";
+        System.out.println("Token issuer: " + issuer + ", Expected: " + expectedIssuerV2 + " OR " + expectedIssuerV1);
+
+        if (!expectedIssuerV2.equals(issuer) && !expectedIssuerV1.equals(issuer)) {
             System.out.println("Issuer validation failed");
             return false;
         }
@@ -144,10 +148,15 @@ public class TokenValidationService {
             return false;
         }
         
-        // Accept either our client ID or common Microsoft Graph audiences
-        boolean validAudience = clientId.equals(audience) || 
-                              "https://graph.microsoft.com".equals(audience) ||
-                              "00000003-0000-0000-c000-000000000000".equals(audience);
+        String ridesApiAppId = extractAppIdFromScope(ridesApiScope);
+
+        // Accept either our client ID, the configured rides API audience (for direct rides tokens),
+        // or common Microsoft Graph audiences.
+        boolean validAudience =
+            (audience != null && (clientId.equals(audience) || audience.contains(clientId))) ||
+            (audience != null && ridesApiAppId != null && (ridesApiAppId.equals(audience) || audience.contains(ridesApiAppId))) ||
+            "https://graph.microsoft.com".equals(audience) ||
+            "00000003-0000-0000-c000-000000000000".equals(audience);
         
         if (!validAudience) {
             System.out.println("Audience validation failed - not a recognized audience");
@@ -156,6 +165,25 @@ public class TokenValidationService {
 
         System.out.println("Token validation successful");
         return true;
+    }
+
+    private static String extractAppIdFromScope(String scopeOrResource) {
+        if (scopeOrResource == null) {
+            return null;
+        }
+
+        String value = scopeOrResource.trim();
+        // Expected forms: api://<appId>/<scope> or api://<appId>/.default
+        if (!value.startsWith("api://")) {
+            return null;
+        }
+
+        String remainder = value.substring("api://".length());
+        int slashIdx = remainder.indexOf('/');
+        if (slashIdx <= 0) {
+            return null;
+        }
+        return remainder.substring(0, slashIdx);
     }
 
     /**
@@ -167,7 +195,52 @@ public class TokenValidationService {
         try {
             return jwtDecoder.decode(token);
         } catch (Exception e) {
+            System.out.println("Error parsing JWT token: " + e.getMessage());
             throw new IllegalArgumentException("Invalid JWT token", e);
+        }
+    }
+
+    /**
+     * Parses a JWT token leniently (without signature validation) and returns a Jwt object
+     * @param token The JWT token
+     * @return Jwt object if parsing succeeds, null otherwise
+     */
+    public Jwt parseTokenLenient(String token) {
+        try {
+            String[] parts = token.split("\\.");
+            if (parts.length != 3) {
+                System.out.println("Invalid JWT format - expected 3 parts, got " + parts.length);
+                return null;
+            }
+            String headerJson = new String(java.util.Base64.getUrlDecoder().decode(parts[0]));
+            String payloadJson = new String(java.util.Base64.getUrlDecoder().decode(parts[1]));
+            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            java.util.Map<String, Object> headers = mapper.readValue(headerJson, java.util.Map.class);
+            java.util.Map<String, Object> claims = mapper.readValue(payloadJson, java.util.Map.class);
+
+            // Extract standard JWT times if present
+            java.time.Instant issuedAt = null;
+            java.time.Instant expiresAt = null;
+            if (claims.containsKey("iat")) {
+                try {
+                    issuedAt = java.time.Instant.ofEpochSecond(Long.parseLong(claims.get("iat").toString()));
+                } catch (Exception ignored) {}
+            }
+            if (claims.containsKey("exp")) {
+                try {
+                    expiresAt = java.time.Instant.ofEpochSecond(Long.parseLong(claims.get("exp").toString()));
+                } catch (Exception ignored) {}
+            }
+
+            return Jwt.withTokenValue(token)
+                    .headers(h -> h.putAll(headers))
+                    .claims(c -> c.putAll(claims))
+                    .issuedAt(issuedAt)
+                    .expiresAt(expiresAt)
+                    .build();
+        } catch (Exception e) {
+            System.err.println("Lenient token parsing failed: " + e.getMessage());
+            return null;
         }
     }
 
